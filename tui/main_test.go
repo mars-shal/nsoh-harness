@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
 
@@ -118,5 +119,50 @@ func TestManualModelInputSubmitsConnect(t *testing.T) {
 	cmd := m.submitConnect(d)
 	if cmd == nil || !m.busy {
 		t.Fatalf("expected connect command")
+	}
+}
+
+func runMsgs(t *testing.T, m *model, cmd tea.Cmd, depth int) {
+	t.Helper()
+	if cmd == nil || depth > 20 {
+		return
+	}
+	msg := cmd()
+	if msg == nil {
+		return
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			runMsgs(t, m, c, depth+1)
+		}
+		return
+	}
+	next, nextCmd := m.Update(msg)
+	if mm, ok := next.(model); ok {
+		*m = mm
+	}
+	runMsgs(t, m, nextCmd, depth+1)
+}
+
+func TestProviderPickerEnterAdvancesViaUpdateLoop(t *testing.T) {
+	m := testModel(100, 28)
+	m.status.Provider = "ollama"
+	m.providers = pickerProviders()
+	initCmd := m.openProviderPicker(m.providers)
+	runMsgs(t, &m, initCmd, 0)
+	if m.formKind != formProvider {
+		t.Fatalf("expected provider picker, got %d", m.formKind)
+	}
+	// Simulate Enter key as Bubble Tea would deliver it.
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if mm, ok := next.(model); ok {
+		m = mm
+	}
+	runMsgs(t, &m, cmd, 0)
+	if m.formKind != formProviderLink {
+		t.Fatalf("enter did not advance to provider link form, got kind=%d", m.formKind)
+	}
+	if m.draft == nil || m.draft.provider != "ollama" {
+		t.Fatalf("unexpected draft after enter: %#v", m.draft)
 	}
 }

@@ -473,6 +473,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if h := m.formHeight(); h > 0 {
 				m.form = m.form.WithHeight(h)
 			}
+			return m.updateForm(msg)
 		}
 		return m, nil
 	case spinner.TickMsg:
@@ -494,23 +495,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyPressMsg:
 		if m.form != nil {
-			form, cmd := m.form.Update(msg)
-			if f, ok := form.(*huh.Form); ok {
-				m.form = f
+			// Keep global quit available, but let the form consume other keys.
+			if msg.String() == "ctrl+c" {
+				_ = m.client.Close()
+				return m, tea.Quit
 			}
-			if m.form.State == huh.StateCompleted {
-				kind, draft := m.formKind, m.draft
-				m.form, m.formKind, m.draft = nil, formNone, nil
-				if next := m.completeForm(kind, draft); next != nil {
-					return m, tea.Batch(cmd, next)
-				}
-				return m, cmd
-			}
-			if m.form.State == huh.StateAborted {
-				m.form, m.formKind, m.draft = nil, formNone, nil
-				m.append(dimStyle.Render("cancelled"))
-			}
-			return m, cmd
+			return m.updateForm(msg)
 		}
 		switch msg.String() {
 		case "ctrl+c", "esc":
@@ -537,12 +527,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 	}
-	if m.form == nil {
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
-		cmds = append(cmds, cmd)
+	if m.form != nil {
+		// Forward internal huh messages (nextField/nextGroup, cursor blink, etc.).
+		return m.updateForm(msg)
 	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	cmds = append(cmds, cmd)
 	return m, tea.Batch(cmds...)
+}
+
+func (m model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
+	form, cmd := m.form.Update(msg)
+	if f, ok := form.(*huh.Form); ok {
+		m.form = f
+	}
+	if m.form.State == huh.StateCompleted {
+		kind, draft := m.formKind, m.draft
+		m.form, m.formKind, m.draft = nil, formNone, nil
+		if next := m.completeForm(kind, draft); next != nil {
+			return m, tea.Batch(cmd, next)
+		}
+		return m, cmd
+	}
+	if m.form.State == huh.StateAborted {
+		m.form, m.formKind, m.draft = nil, formNone, nil
+		m.append(dimStyle.Render("cancelled"))
+	}
+	return m, cmd
 }
 
 func (m *model) formWidth() int {
