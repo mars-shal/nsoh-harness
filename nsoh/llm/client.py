@@ -218,6 +218,11 @@ class OllamaLLM:
         if schema:
             payload["format"] = schema
         base_meta = {"temperature": temperature, "max_tokens": max_tokens}
+        def _is_format_error(msg: str, status: int | None = None) -> bool:
+            return bool(schema) and "format" in payload and bool(re.search(
+                r"format|grammar|schema|vocabulary required for format|failed to load model vocabulary",
+                msg or "", re.I))
+
         try:
             resp = self._post("/api/chat", payload, on_token)
         except urllib.error.HTTPError as e:
@@ -232,8 +237,30 @@ class OllamaLLM:
             except ValueError:
                 msg = raw
             msg = " ".join((msg or str(e.reason or "")).split())[:300]
-            return LLMResult(ok=False, error=f"ollama: HTTP {e.code}: {msg}", kind="http", http_status=e.code,
-                             response_meta=base_meta)
+            if _is_format_error(msg, e.code):
+                payload.pop("format", None)
+                try:
+                    resp = self._post("/api/chat", payload, on_token)
+                except urllib.error.HTTPError as e2:
+                    try:
+                        raw2 = e2.read().decode("utf-8", "replace")
+                    except Exception:
+                        raw2 = ""
+                    try:
+                        body2 = json.loads(raw2)
+                        msg2 = str(body2.get("error") or raw2) if isinstance(body2, dict) else raw2
+                    except ValueError:
+                        msg2 = raw2
+                    msg2 = " ".join((msg2 or str(e2.reason or "")).split())[:300]
+                    return LLMResult(ok=False, error=f"ollama: HTTP {e2.code}: {msg2}", kind="http", http_status=e2.code,
+                                     response_meta=base_meta)
+                except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e2:
+                    return LLMResult(ok=False, error=f"ollama: {type(e2).__name__}: {e2}", kind="transport", response_meta=base_meta)
+                except (json.JSONDecodeError, UnicodeDecodeError) as e2:
+                    return LLMResult(ok=False, error=f"ollama: invalid JSON response: {e2}", kind="transport", response_meta=base_meta)
+            else:
+                return LLMResult(ok=False, error=f"ollama: HTTP {e.code}: {msg}", kind="http", http_status=e.code,
+                                 response_meta=base_meta)
         except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as e:
             # HTTPException covers protocol failures such as IncompleteRead on the non-streaming path.
             return LLMResult(ok=False, error=f"ollama: {type(e).__name__}: {e}", kind="transport", response_meta=base_meta)
@@ -242,7 +269,19 @@ class OllamaLLM:
         if not isinstance(resp, dict):
             return LLMResult(ok=False, error="ollama: response must be a JSON object", kind="transport", response_meta=base_meta)
         if "error" in resp:
-            return LLMResult(ok=False, error=f"ollama: {str(resp['error'])[:300]}", kind="server", response_meta=base_meta)
+            err_msg = str(resp.get("error") or "")[:300]
+            if _is_format_error(err_msg):
+                payload.pop("format", None)
+                try:
+                    resp = self._post("/api/chat", payload, on_token)
+                except Exception as e2:
+                    return LLMResult(ok=False, error=f"ollama: {type(e2).__name__}: {e2}", kind="transport", response_meta=base_meta)
+                if not isinstance(resp, dict):
+                    return LLMResult(ok=False, error="ollama: response must be a JSON object", kind="transport", response_meta=base_meta)
+                if "error" in resp:
+                    return LLMResult(ok=False, error=f"ollama: {str(resp['error'])[:300]}", kind="server", response_meta=base_meta)
+            else:
+                return LLMResult(ok=False, error=f"ollama: {err_msg}", kind="server", response_meta=base_meta)
         message = resp.get("message")
         if not isinstance(message, dict) or not isinstance(message.get("content"), str):
             return LLMResult(ok=False, error="ollama: response is missing message.content", kind="transport",

@@ -777,12 +777,12 @@ class AgentLoop:
                     error = str(res.error or "")
                     status = getattr(res, "http_status", None)
                     legacy_http = not kind and error.startswith("ollama:") and ("HTTP Error 4" in error or "HTTP Error 5" in error)
-                    if (self._focus or self._choices) and kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I):
+                    format_err = bool(re.search(r"format|grammar|schema|vocabulary required for format", error, re.I))
+                    if (self._focus or self._choices) and kind in ("http", "server") and format_err:
                         self._focus = self._choices = None         # the server refused the narrowed schema: use the normal one
                         continue
-                    if self.strict and ((kind == "http" and status == 400 and re.search(r"format|grammar|schema", error, re.I))
-                                        or legacy_http):
-                        # the server rejected the per-tool schema (older Ollama / llama.cpp grammar limits): degrade, do not die
+                    if self.strict and ((kind in ("http", "server") and format_err) or legacy_http):
+                        # the server rejected structured schema/format (older Ollama / model grammar limits): degrade, do not die
                         self.strict, self.schema = False, tool_schema(self.reg, cfg.max_also, False)
                         emit("schema_fallback", {"error": error})
                         continue
